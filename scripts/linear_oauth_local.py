@@ -5,6 +5,7 @@ import secrets
 import time
 import urllib.parse
 import urllib.request
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -140,11 +141,35 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/oauth/linear/callback":
             state = query.get("state", [""])[0]
             code = query.get("code", [""])[0]
+            error = query.get("error", [""])[0]
+            error_description = query.get("error_description", [""])[0]
             entry = STATE_STORE.pop(state, None)
+            if error:
+                self.send_html(
+                    f"""
+                    <h1>OAuth failed</h1>
+                    <p>Error: <code>{error}</code></p>
+                    <p>Description: <code>{error_description}</code></p>
+                    """,
+                    status=400,
+                )
+                return
             if not entry or not code:
                 self.send_html("<h1>OAuth failed</h1><p>Missing or invalid state/code.</p>", status=400)
                 return
-            token = exchange_code(code)
+            try:
+                token = exchange_code(code)
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode()
+                self.send_html(
+                    f"""
+                    <h1>Token exchange failed</h1>
+                    <p>HTTP status: <code>{exc.code}</code></p>
+                    <pre>{body}</pre>
+                    """,
+                    status=500,
+                )
+                return
             write_tokens(
                 {
                     entry["label"]: {
@@ -165,7 +190,20 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/oauth/linear/client-credentials":
-            token = fetch_client_credentials_token(SCOPES["app_basic"])
+            try:
+                token = fetch_client_credentials_token(SCOPES["app_basic"])
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode()
+                self.send_html(
+                    f"""
+                    <h1>Client credentials failed</h1>
+                    <p>HTTP status: <code>{exc.code}</code></p>
+                    <pre>{body}</pre>
+                    <p>Check whether client credentials tokens are enabled for the Linear OAuth app.</p>
+                    """,
+                    status=500,
+                )
+                return
             write_tokens({"client_credentials": {"received_at": int(time.time()), **token}})
             self.send_html(
                 f"""
@@ -207,4 +245,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
